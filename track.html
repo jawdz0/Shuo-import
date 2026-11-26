@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SIGN519 — order status</title><link rel="icon" href="/icon-192.png">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #000; color: #F5F5F7; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 460px; margin: 0 auto; padding: 32px 20px 48px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 900; letter-spacing: .5px; color: #F7941D; }
+  .brand img { width: 34px; height: 34px; border-radius: 8px; }
+  h1 { font-size: 26px; line-height: 1.15; margin: 26px 0 4px; }
+  .sub { color: #A1A1A8; font-size: 14px; margin: 0 0 26px; }
+  ol { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; gap: 14px; align-items: flex-start; padding: 0 0 22px; position: relative; }
+  li:not(:last-child)::after { content: ""; position: absolute; left: 13px; top: 30px; bottom: 2px; width: 2px; background: #2E2E33; }
+  li.done:not(:last-child)::after { background: #1DB954; }
+  .dot { width: 28px; height: 28px; border-radius: 50%; border: 2px solid #2E2E33; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 900; background: #000; position: relative; z-index: 1; }
+  li.done .dot { background: #1DB954; border-color: #1DB954; color: #06210F; }
+  li.now .dot { border-color: #F7941D; box-shadow: 0 0 0 4px #F7941D33; }
+  .t { font-weight: 800; font-size: 16px; padding-top: 2px; }
+  li:not(.done):not(.now) .t { color: #6E6E76; }
+  .d { color: #A1A1A8; font-size: 13.5px; }
+  .msg { color: #A1A1A8; text-align: center; padding: 40px 0; }
+  footer { color: #6E6E76; font-size: 12.5px; margin-top: 18px; }
+</style></head>
+<body><main>
+  <div class="brand"><img src="/icon-192.png" alt=""><span>SIGN519</span></div>
+  <div id="out"><div class="msg">Loading your order…</div></div>
+  <footer>3815 Tecumseh Rd. East, Windsor · 519 981-8185 · signs519@gmail.com</footer>
+</main>
+<script>
+{
+  const out = document.getElementById("out");
+  const id = (location.pathname.match(/\/s\/([^\/?#]+)/) || [])[1] || new URLSearchParams(location.search).get("id") || "";
+  const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const STEPS = [
+    ["lead", "Request received", "We have your request and are preparing the details."],
+    ["design", "Design", "We are working on the design with you."],
+    ["production", "In production", "Your sign is being made."],
+    ["ready", "Ready", "Your sign is ready to install or pick up."],
+    ["payment", "Installed", "The work is done."],
+  ];
+  const val = (f) => f == null ? "" : (f.stringValue != null ? f.stringValue : f.integerValue != null ? Number(f.integerValue) : f.doubleValue != null ? f.doubleValue : "");
+  if (!/^[A-Za-z0-9_\-]{3,60}$/.test(id)) out.innerHTML = '<div class="msg">This status link is not complete. Please ask us for a new one.</div>';
+  else fetch("https://firestore.googleapis.com/v1/projects/sign519-jobs/databases/(default)/documents/tracking/" + encodeURIComponent(id) + "?key=AIzaSyC5Ipu_T6He5hvOnHIy6V-64XajQ6D1ev4")
+    .then((r) => r.ok ? r.json() : Promise.reject(r.status))
+    .then((d) => {
+      const f = d.fields || {}, status = val(f.status), at = STEPS.findIndex((s) => s[0] === status), finished = at === -1 && status;
+      const upd = val(f.updatedAt) ? new Date(val(f.updatedAt)).toLocaleDateString("en-CA", { month: "long", day: "numeric", year: "numeric" }) : "";
+      out.innerHTML = "<h1>" + esc(val(f.business) || "Your order") + "</h1><p class=\"sub\">" + (finished ? "Completed" : "Order status") + (upd ? " · updated " + esc(upd) : "") + "</p><ol>" +
+        STEPS.map((s, i) => { const cls = finished || i < at ? "done" : i === at ? "now" : ""; return '<li class="' + cls + '"><span class="dot">' + (cls === "done" ? "✓" : "") + '</span><div><div class="t">' + s[1] + '</div>' + (cls === "now" ? '<div class="d">' + s[2] + '</div>' : "") + "</div></li>"; }).join("") + "</ol>";
+    })
+    .catch(() => { out.innerHTML = '<div class="msg">We could not find this order. Please check the link or contact us.</div>'; });
+}
+</script>
+</body></html>
