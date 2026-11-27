@@ -50,7 +50,7 @@ CACHE_CAP = 10 * 1024 ** 3       # and the oldest go first when the jobs take mo
 MAX_CHUNK = 690 * 1024           # job_read: at most this many bytes per call (as base64, under 1 MB per answer)
 MAX_SECONDS = 3 * 3600           # a video longer than this isn't imported here
 MAX_BODY = 256 * 1024            # the largest request taken (tool arguments are small)
-NO_WINDOW = 0
+NO_WINDOW = 0x08000000 if os.name == 'nt' else 0   # (Windows: yt-dlp's and ffmpeg's windows stay hidden)
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 _log_lock = threading.Lock()
 
@@ -2489,7 +2489,7 @@ def serve():
     start_pot_provider()
     log('shuo import', VERSION, 'on port', PORT, '| key', 'set' if _key() else 'NOT SET', '| yt-dlp', _installed('yt-dlp'),
         '| ffmpeg', bool(ffmpeg_path()), '| js', list(js_runtimes()), '| transcripts', bool(model_paths()['model']))
-    Server(('0.0.0.0', PORT), Handler).serve_forever()
+    Server((os.environ.get('SHUO_HOST') or '0.0.0.0', PORT), Handler).serve_forever()   # (on a PC: 127.0.0.1, this PC only)
 
 
 if __name__ == '__main__':
