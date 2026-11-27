@@ -9,6 +9,10 @@ page) reaches it as a claude.ai connector named "shuo import", with the same too
 How it's reached: MCP over HTTP ("Streamable HTTP", answers as JSON) at  POST /mcp/<SHUO_KEY>.  SHUO_KEY is a long
 secret set where it runs (on Hugging Face: the Space's Settings > Variables and secrets > New secret); without it
 nothing is answered. GET / says whether it's up (and nothing else).
+1.1: shuo on the web (https://shuo-app.web.app) calls it straight, with no key in the page: POST /mcp with
+"Authorization: Bearer <the Firebase sign-in token of the person signed in to shuo>". The token is checked with
+Firebase (accounts:lookup) and its Google account must be one of SHUO_EMAILS (commas between; the first is the
+owner, the others get SHUO_DAILY imports a day). Only shuo's own pages may call it from a browser (SHUO_ORIGINS).
 
 Run:   SHUO_KEY=... python shuo_import.py           (port 7860, or $PORT)
        python shuo_import.py --selftest             (checks every part, prints a report)
@@ -32,7 +36,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get('PORT') or 7860)
 DATA = os.environ.get('SHUO_DATA') or '/tmp/shuo-import'
@@ -2200,6 +2204,66 @@ def _people():
     return out
 
 
+# ---- shuo on the web: its sign-in token instead of a key (1.1) ----
+FIREBASE_KEY = os.environ.get('SHUO_FIREBASE_KEY') or 'AIzaSyAszn8NoprjhjENd1ZWKwvzSg7P5N6D-DA'   # shuo's web key (public: it's in the page)
+FIREBASE_PROJECT = os.environ.get('SHUO_FIREBASE_PROJECT') or 'shuo-e8721'
+ORIGINS = [o.strip().rstrip('/') for o in re.split(r'[,\s]+', os.environ.get('SHUO_ORIGINS') or
+           'https://shuo-app.web.app,https://shuo-e8721.web.app,https://shuo-e8721.firebaseapp.com') if o.strip()]
+_tokens = {}
+_tokens_lock = threading.Lock()
+
+
+def _emails():
+    return [e.strip().lower() for e in re.split(r'[,;\s]+', os.environ.get('SHUO_EMAILS') or '') if '@' in e]
+
+
+def _token_person(token):
+    """A Firebase sign-in token → (name, imports a day or None) when its account is one of SHUO_EMAILS, else None."""
+    emails = _emails()
+    if not emails or token.count('.') != 2 or len(token) > 4096:
+        return None
+    now = time.time()
+    with _tokens_lock:
+        hit = _tokens.get(token)
+        if hit and hit[1] > now:
+            return hit[0]
+    try:
+        pad = token.split('.')[1]
+        claims = json.loads(base64.urlsafe_b64decode(pad + '=' * (-len(pad) % 4)).decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if claims.get('aud') != FIREBASE_PROJECT or claims.get('iss') != 'https://securetoken.google.com/' + FIREBASE_PROJECT:
+        return None
+    exp = float(claims.get('exp') or 0)
+    if exp < now:
+        return None
+    try:
+        req = urllib.request.Request('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + FIREBASE_KEY,
+                                     data=json.dumps({'idToken': token}).encode('utf-8'),
+                                     headers={'Content-Type': 'application/json'}, method='POST')
+        with urllib.request.urlopen(req, timeout=10) as r:
+            users = json.loads(r.read().decode('utf-8')).get('users') or []
+    except Exception as e:
+        log('sign-in token refused:', str(e)[:160])
+        return None
+    u = users[0] if users else {}
+    email = str(u.get('email') or '').lower()
+    if not email or u.get('disabled') or u.get('localId') != claims.get('user_id') or email not in emails:
+        if email:
+            log('sign-in token for', email.split('@')[0][:3] + '…', 'is not in SHUO_EMAILS')
+        return None
+    try:
+        daily = max(1, int(os.environ.get('SHUO_DAILY') or 10))
+    except ValueError:
+        daily = 10
+    person = ('owner', None) if email == emails[0] else (re.sub(r'[^a-z0-9_-]', '', email.split('@')[0])[:32] or 'guest', daily)
+    with _tokens_lock:
+        if len(_tokens) > 200:
+            _tokens.clear()
+        _tokens[token] = (person, min(exp, now + 600))
+    return person
+
+
 def _person(key):
     found = None
     for k, v in _people().items():
@@ -2265,6 +2329,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        origin = (self.headers.get('Origin') or '').rstrip('/')
+        if origin and origin in ORIGINS:
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
+            self.send_header('Access-Control-Expose-Headers', 'Mcp-Session-Id')
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -2283,6 +2352,8 @@ class Handler(BaseHTTPRequestHandler):
                 a = (self.headers.get('Authorization') or '').strip()
                 key = a[7:].strip() if a[:7].lower() == 'bearer ' else (self.headers.get('X-Shuo-Key') or '').strip()
             person = _person(key) if key else None
+            if not person and key and key.count('.') == 2:
+                person = _token_person(key)
             if person:
                 self._who = person
                 return 'mcp'
@@ -2294,7 +2365,7 @@ class Handler(BaseHTTPRequestHandler):
         if r == 'status':
             key = bool(_key())
             ok = key and bool(_installed('yt-dlp'))
-            others = len(_people()) - (1 if key else 0)
+            others = len(_people()) - (1 if key else 0) + max(0, len(_emails()) - 1)
             mp = model_paths()
             body = (STATUS_PAGE % ('#1a7f37' if ok else '#b42318',
                                    'It\'s running.' if ok else 'It\'s running, but not ready yet.',
@@ -2323,7 +2394,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b'{"error":"not found"}')
 
     def do_OPTIONS(self):
-        self._send(204, b'', headers={'Allow': 'GET, POST, DELETE, OPTIONS'})
+        h = {'Allow': 'GET, POST, DELETE, OPTIONS'}
+        if (self.headers.get('Origin') or '').rstrip('/') in ORIGINS:
+            h.update({'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+                      'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version',
+                      'Access-Control-Allow-Private-Network': 'true', 'Access-Control-Max-Age': '600'})
+        self._send(204, b'', headers=h)
 
     def do_POST(self):
         r = self._route()
