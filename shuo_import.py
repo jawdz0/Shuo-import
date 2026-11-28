@@ -13,6 +13,10 @@ nothing is answered. GET / says whether it's up (and nothing else).
 "Authorization: Bearer <the Firebase sign-in token of the person signed in to shuo>". The token is checked with
 Firebase (accounts:lookup) and its Google account must be one of SHUO_EMAILS (commas between; the first is the
 owner, the others get SHUO_DAILY imports a day). Only shuo's own pages may call it from a browser (SHUO_ORIGINS).
+1.2: shuo's sign-in is a username and a password now. An account counts as one of SHUO_EMAILS by an address it has
+proved: the address of its Google sign-in, an address it has verified, or its shuo username written as
+name@users.shuo-app.web.app (add a username only once that person has made the account). An unverified address on a
+password account proves nothing and is refused.
 
 Run:   SHUO_KEY=... python shuo_import.py           (port 7860, or $PORT)
        python shuo_import.py --selftest             (checks every part, prints a report)
@@ -36,7 +40,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get('PORT') or 7860)
 DATA = os.environ.get('SHUO_DATA') or '/tmp/shuo-import'
@@ -2213,6 +2217,9 @@ _tokens = {}
 _tokens_lock = threading.Lock()
 
 
+NAME_AT = '@users.shuo-app.web.app'   # (1.2) a shuo username's address: jawad → jawad@users.shuo-app.web.app
+
+
 def _emails():
     return [e.strip().lower() for e in re.split(r'[,;\s]+', os.environ.get('SHUO_EMAILS') or '') if '@' in e]
 
@@ -2247,10 +2254,18 @@ def _token_person(token):
         log('sign-in token refused:', str(e)[:160])
         return None
     u = users[0] if users else {}
-    email = str(u.get('email') or '').lower()
-    if not email or u.get('disabled') or u.get('localId') != claims.get('user_id') or email not in emails:
-        if email:
-            log('sign-in token for', email.split('@')[0][:3] + '…', 'is not in SHUO_EMAILS')
+    top = str(u.get('email') or '').lower()
+    # 1.2: the addresses this account has proved, not just the one it carries. shuo's sign-in is a username and a
+    # password now (the account's own address is name@users.shuo-app.web.app), and a password account can be made
+    # with any address nobody verified: that proves nothing. Proved: the address of its Google sign-in, an address it
+    # has verified, and a shuo username (one account each).
+    proved = [str(p.get('email') or '').lower() for p in (u.get('providerUserInfo') or []) if p.get('providerId') == 'google.com']
+    if top and (u.get('emailVerified') is True or top.endswith(NAME_AT)):
+        proved.append(top)
+    email = next((e for e in emails if e in proved), '')   # (the owner's first)
+    if not email or u.get('disabled') or u.get('localId') != claims.get('user_id'):
+        if top and not email:
+            log('sign-in token for', top.split('@')[0][:3] + '…', 'is not in SHUO_EMAILS')
         return None
     try:
         daily = max(1, int(os.environ.get('SHUO_DAILY') or 10))
